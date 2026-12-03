@@ -565,6 +565,9 @@ const DataTerminal = () => {
   // 端口标识显示策略：双终端模式 + 合并显示 + 双串口连接时显示
   const showPortLabel = dualTerminalEnabled && terminalMode === "merged" && connectionStatus.p1_connected && connectionStatus.p2_connected;
 
+  // 对比按钮显示策略：双串口连接时显示（不限制终端模式）
+  const showDiffButton = connectionStatus.p1_connected && connectionStatus.p2_connected;
+
   // P1/P2 数据对比弹窗
   const [diffDialogOpen, setDiffDialogOpen] = useState(false);
 
@@ -1522,7 +1525,7 @@ const DataTerminal = () => {
         >
           <Download className="w-3.5 h-3.5" />
         </button>
-        {showPortLabel && (
+        {showDiffButton && (
           <button
             type="button"
             className="h-7 w-7 inline-flex items-center justify-center rounded-md hover:text-primary disabled:opacity-50 transition-colors"
