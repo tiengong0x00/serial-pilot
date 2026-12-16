@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo } from "react";
 import { Send, Trash2, Columns2, Rows2, FileUp, X, Download, Square, Clock, FileDiff, Search, ChevronUp, ChevronDown } from "lucide-react";
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { useVirtualizer, defaultRangeExtractor, type Range as VirtualRange } from "@tanstack/react-virtual";
 import { useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
 import { useTerminalStore, setAutoSaveNotifier } from "@/stores/terminalStore";
@@ -13,6 +13,7 @@ import { useShortcutAction } from "@/hooks/useShortcuts";
 import { useAtAutocomplete } from "@/hooks/useAtAutocomplete";
 import { cn } from "@/lib/utils";
 import { formatMessagesToText, generateLogFilename, saveLogToPath, getDefaultLogsDir } from "@/lib/logExport";
+import { formatAllMessages, buildSelectionCopyText, type CopyFormatOptions } from "@/lib/terminalCopy";
 import { TerminalContextMenu, type TerminalMenuItem } from "./TerminalContextMenu";
 import { AtAutocompletePanel } from "./AtAutocompletePanel";
 import { SaveCommandDialog } from "./SaveCommandDialog";
@@ -140,6 +141,13 @@ function renderContent(msg: TerminalMessage, format: DisplayFormat): string {
   }
   // text 模式：优先用后端解码的文本，失败则用智能混合显示
   return msg.text ?? renderTextSmart(msg.data);
+}
+
+/** 找到节点所属的虚拟行容器（带 data-index），且必须位于 root 内 */
+function findRowElement(node: Node, root: HTMLElement): HTMLElement | null {
+  const el = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
+  const row = el?.closest<HTMLElement>("[data-index]") ?? null;
+  return row && root.contains(row) ? row : null;
 }
 
 /** 端口标签颜色：P1 蓝色，P2 绿色 */
@@ -274,7 +282,8 @@ function VirtualTerminalView({
   showPort: boolean;
   autoScroll: boolean;
   style?: React.CSSProperties;
-  onContextMenu?: (e: React.MouseEvent) => void;
+  /** copyText：右键时已计算好的完整复制文本（无选区时为 null） */
+  onContextMenu?: (e: React.MouseEvent, copyText: string | null) => void;
   showTimestamp: boolean;
   searchQuery?: string;
   activeMatchId?: string;
@@ -293,12 +302,36 @@ function VirtualTerminalView({
     }
   }, []);
 
+  // ---- 复制相关状态（用 ref 保持回调稳定，避免每条新消息都重建回调） ----
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const copyOpts: CopyFormatOptions = {
+    showTimestamp,
+    showPort,
+    renderContent: (m) => renderContent(m, format),
+    formatTimestamp,
+  };
+  const copyOptsRef = useRef(copyOpts);
+  copyOptsRef.current = copyOpts;
+  /** Ctrl+A 全选状态：复制时直接输出全部消息 */
+  const allSelectedRef = useRef(false);
+  /** 拖选起点行：始终保持渲染，防止滚出可视区后被卸载导致选区断开 */
+  const anchorIndexRef = useRef<number | null>(null);
+
+  const rangeExtractor = useCallback((range: VirtualRange) => {
+    const base = defaultRangeExtractor(range);
+    const anchor = anchorIndexRef.current;
+    if (anchor === null || anchor >= range.count || base.includes(anchor)) return base;
+    return [...base, anchor].sort((a, b) => a - b);
+  }, []);
+
   const virtualizer = useVirtualizer({
     count: messages.length,
     getScrollElement: () => parentRef.current,
     estimateSize: () => 20, // 行高估算值，实际高度由 measureElement 动态测量
     overscan: 20, // 预渲染可视区外的行数，减少快速滚动时的空白
     getItemKey: (index) => messages[index].id,
+    rangeExtractor,
   });
 
   // 搜索：滚动到当前命中行（scrollToken 变化触发，避免重复滚动）
@@ -348,8 +381,92 @@ function VirtualTerminalView({
       range.selectNodeContents(el);
       selection.removeAllRanges();
       selection.addRange(range);
+      // DOM 里只有可视区附近的行，标记全选状态，复制时从 messages 生成全部文本
+      allSelectedRef.current = true;
+      anchorIndexRef.current = null;
     }
   }, []);
+
+  // 选区被清除或移出终端区时，退出全选状态
+  useEffect(() => {
+    const onSelectionChange = () => {
+      if (!allSelectedRef.current) return;
+      const el = parentRef.current;
+      const sel = window.getSelection();
+      if (!el || !sel || sel.isCollapsed || !sel.anchorNode || !el.contains(sel.anchorNode)) {
+        allSelectedRef.current = false;
+      }
+    };
+    document.addEventListener("selectionchange", onSelectionChange);
+    return () => document.removeEventListener("selectionchange", onSelectionChange);
+  }, []);
+
+  // 左键按下：退出全选，记录拖选起点行（右键不影响已有选区）
+  const handleMouseDown = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    allSelectedRef.current = false;
+    const el = parentRef.current;
+    const row = el ? findRowElement(e.target as Node, el) : null;
+    anchorIndexRef.current = row ? Number(row.dataset.index) : null;
+  }, []);
+
+  /**
+   * 计算要复制的完整文本；返回 null 表示交给浏览器默认复制（单行内选区 / 测试环境等）。
+   * 首尾行取 DOM 中实际选中的部分，中间行从 messages 生成，不受虚拟滚动影响。
+   */
+  const getCopyText = useCallback((): string | null => {
+    const el = parentRef.current;
+    const msgs = messagesRef.current;
+    const opts = copyOptsRef.current;
+    if (!el || msgs.length === 0) return null;
+    if (allSelectedRef.current) return formatAllMessages(msgs, opts);
+
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
+    const range = sel.getRangeAt(0);
+    const startRow = findRowElement(range.startContainer, el);
+    const endRow = findRowElement(range.endContainer, el);
+    if (!startRow || !endRow) return null;
+
+    const startIndex = Number(startRow.dataset.index);
+    const endIndex = Number(endRow.dataset.index);
+    if (!Number.isFinite(startIndex) || !Number.isFinite(endIndex) || startIndex === endIndex) return null;
+
+    const head = document.createRange();
+    head.setStart(range.startContainer, range.startOffset);
+    head.setEnd(startRow, startRow.childNodes.length);
+    const tail = document.createRange();
+    tail.setStart(endRow, 0);
+    tail.setEnd(range.endContainer, range.endOffset);
+
+    return buildSelectionCopyText(
+      msgs,
+      { startIndex, endIndex, startText: head.toString(), endText: tail.toString() },
+      opts,
+    );
+  }, []);
+
+  // Ctrl+C / 系统复制：用完整文本覆盖浏览器默认结果
+  const handleCopy = useCallback((e: React.ClipboardEvent<HTMLDivElement>) => {
+    const text = getCopyText();
+    if (text === null) return;
+    e.preventDefault();
+    e.clipboardData.setData("text/plain", text);
+  }, [getCopyText]);
+
+  // 右键：先计算完整复制文本交给上层菜单（菜单打开后选区可能变化，且 DOM 文本不完整）
+  const handleContextMenu = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    if (!onContextMenu) return;
+    let text = getCopyText();
+    if (text === null) {
+      // 单行内选区 / 测试环境：DOM 选区本身就是完整的
+      const el = parentRef.current;
+      const sel = window.getSelection();
+      const str = sel?.toString() ?? "";
+      if (el && sel && str && sel.anchorNode && el.contains(sel.anchorNode)) text = str;
+    }
+    onContextMenu(e, text);
+  }, [onContextMenu, getCopyText]);
 
   return (
     <div
@@ -357,8 +474,10 @@ function VirtualTerminalView({
       tabIndex={0}
       className="flex-1 min-h-0 overflow-y-auto custom-scrollbar terminal-output py-3 font-mono text-xs outline-none"
       style={style}
-      onContextMenu={onContextMenu}
+      onContextMenu={handleContextMenu}
       onKeyDown={handleSelectAll}
+      onMouseDown={handleMouseDown}
+      onCopy={handleCopy}
     >
       {messages.length === 0 ? (
         <div className="text-muted-foreground/50 text-center mt-8">—</div>
@@ -558,7 +677,7 @@ const DataTerminal = () => {
   const autoSendActiveRef = useRef(false); // 串行循环运行标志
 
   // 右键菜单
-  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; target: 'output' | 'input'; portLabel?: PortLabel } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; target: 'output' | 'input'; portLabel?: PortLabel; copyText?: string | null } | null>(null);
 
   const isConnected = connectionStatus.p1_connected || connectionStatus.p2_connected;
 
@@ -806,10 +925,10 @@ const DataTerminal = () => {
   }, [messages, success, notifyError, t]);
 
   // 右键菜单处理（portLabel 标识右键来自哪个终端栏，用于分栏模式单端口导出）
-  const handleOutputContextMenu = useCallback((e: React.MouseEvent, portLabel?: PortLabel) => {
+  const handleOutputContextMenu = useCallback((e: React.MouseEvent, portLabel?: PortLabel, copyText?: string | null) => {
     e.preventDefault();
     e.stopPropagation();
-    setContextMenu({ x: e.clientX, y: e.clientY, target: 'output', portLabel });
+    setContextMenu({ x: e.clientX, y: e.clientY, target: 'output', portLabel, copyText: copyText ?? null });
   }, []);
 
   const handleInputContextMenu = useCallback((e: React.MouseEvent) => {
@@ -823,7 +942,8 @@ const DataTerminal = () => {
 
     if (contextMenu.target === 'output') {
       // 输出区域菜单
-      const hasSelection = (window.getSelection()?.toString().length ?? 0) > 0;
+      const copyText = contextMenu.copyText ?? "";
+      const hasSelection = copyText.length > 0;
       // 分栏模式下，右键来自某个端口栏，导出该端口的日志；否则导出全部
       const isDualPort = !!contextMenu.portLabel;
       const exportMessages = isDualPort ? messages.filter((m) => m.port_label === contextMenu.portLabel) : messages;
@@ -832,7 +952,7 @@ const DataTerminal = () => {
           label: t("terminal.menuCopy"),
           disabled: !hasSelection,
           onClick: async () => {
-            const text = window.getSelection()?.toString();
+            const text = copyText;
             if (text) {
               try {
                 await navigator.clipboard.writeText(text);
@@ -1586,7 +1706,7 @@ const DataTerminal = () => {
           showPort={false}
           autoScroll={autoScroll}
           style={terminalStyle}
-          onContextMenu={handleOutputContextMenu}
+          onContextMenu={(e, copy) => handleOutputContextMenu(e, undefined, copy)}
           showTimestamp={showTimestamp}
           searchQuery={searchOpen ? searchQuery : ""}
           activeMatchId={activeMatchId}
@@ -1600,7 +1720,7 @@ const DataTerminal = () => {
           showPort={showPortLabel}
           autoScroll={autoScroll}
           style={terminalStyle}
-          onContextMenu={handleOutputContextMenu}
+          onContextMenu={(e, copy) => handleOutputContextMenu(e, undefined, copy)}
           showTimestamp={showTimestamp}
           searchQuery={searchOpen ? searchQuery : ""}
           activeMatchId={activeMatchId}
@@ -1619,7 +1739,7 @@ const DataTerminal = () => {
               showPort={false}
               autoScroll={autoScroll}
               style={terminalStyle}
-              onContextMenu={(e) => handleOutputContextMenu(e, "P1")}
+              onContextMenu={(e, copy) => handleOutputContextMenu(e, "P1", copy)}
               showTimestamp={showTimestamp}
               searchQuery={searchOpen ? searchQuery : ""}
               activeMatchId={activeMatchId}
@@ -1636,7 +1756,7 @@ const DataTerminal = () => {
               showPort={false}
               autoScroll={autoScroll}
               style={terminalStyle}
-              onContextMenu={(e) => handleOutputContextMenu(e, "P2")}
+              onContextMenu={(e, copy) => handleOutputContextMenu(e, "P2", copy)}
               showTimestamp={showTimestamp}
               searchQuery={searchOpen ? searchQuery : ""}
               activeMatchId={activeMatchId}
