@@ -1,6 +1,6 @@
 [package]
 name = "serial-pilot"
-version = "0.5.4"
+version = "0.5.5"
 description = "A Tauri-based serial port debugging tool"
 authors = ["Serial-Pilot Team"]
 license = ""

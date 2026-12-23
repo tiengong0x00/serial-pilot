@@ -155,6 +155,7 @@ function StandardCommandFields({
             onChange={(val) => onChange({ content: val })}
             placeholder={t('testCase.commandContentPlaceholder')}
             triggerMode="at-prefix"
+            multiline
             onFileDrop={handleFileDrop}
             onCtrlS={(cmd) => setSaveDialogCommand(cmd)}
           />

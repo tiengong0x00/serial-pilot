@@ -22,6 +22,8 @@ interface AtAutocompleteInputProps {
   onCtrlS?: (value: string) => void;
   /** 候选面板展开方向，默认向下（用于页面上方的表单输入框） */
   placement?: "top" | "bottom";
+  /** 多行模式：渲染为 textarea，保留换行（input 会吞掉粘贴内容中的换行符） */
+  multiline?: boolean;
 }
 
 export function AtAutocompleteInput({
@@ -33,9 +35,10 @@ export function AtAutocompleteInput({
   onFileDrop,
   onCtrlS,
   placement = "bottom",
+  multiline = false,
 }: AtAutocompleteInputProps) {
   const autocomplete = useAtAutocomplete(value, triggerMode);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
   const [isDragging, setIsDragging] = useState(false);
 
   // 高亮选中候选的模板语法 s；若含占位符，选中第一个占位符区域便于覆盖输入
@@ -82,7 +85,7 @@ export function AtAutocompleteInput({
   }, [value]);
 
   const handleKeyDown = useCallback(
-    (e: React.KeyboardEvent<HTMLInputElement>) => {
+    (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       // Tab：优先在占位符间跳转（选中态），否则做补全
       if (e.key === "Tab" && !e.shiftKey) {
         const el = inputRef.current;
@@ -180,18 +183,34 @@ export function AtAutocompleteInput({
           <span className="text-muted-foreground/60">{autocomplete.ghostHint}</span>
         </div>
       )}
-      <input
-        ref={inputRef}
-        className={`relative bg-transparent ${className}${isDragging ? " ring-2 ring-primary border-primary" : ""}`}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        onKeyDown={handleKeyDown}
-        onBlur={() => autocomplete.dismiss()}
-        placeholder={placeholder}
-        onDragOver={handleDragOver}
-        onDragLeave={handleDragLeave}
-        onDrop={handleDrop}
-      />
+      {multiline ? (
+        <textarea
+          ref={inputRef}
+          rows={1}
+          className={`relative bg-transparent resize-y block ${className}${isDragging ? " ring-2 ring-primary border-primary" : ""}`}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          onKeyDown={handleKeyDown}
+          onBlur={() => autocomplete.dismiss()}
+          placeholder={placeholder}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+        />
+      ) : (
+        <input
+          ref={inputRef}
+          className={`relative bg-transparent ${className}${isDragging ? " ring-2 ring-primary border-primary" : ""}`}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          onKeyDown={handleKeyDown}
+          onBlur={() => autocomplete.dismiss()}
+          placeholder={placeholder}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+        />
+      )}
       <AtAutocompletePanel
         visible={autocomplete.isOpen}
         candidates={autocomplete.candidates}
