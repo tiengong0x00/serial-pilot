@@ -61,5 +61,18 @@ describe('串口数据处理辅助函数', () => {
     it('应处理已包含换行符的文本', () => {
       expect(appendLineEnding('AT\n', 'lf')).toBe('AT\n\n');
     });
+
+    it('多行正文：中间的换行也应替换成所选结束符（而不仅是末尾追加）', () => {
+      expect(appendLineEnding('AT1\nAT2\nAT3', 'crlf')).toBe('AT1\r\nAT2\r\nAT3\r\n');
+      expect(appendLineEnding('AT1\nAT2', 'cr')).toBe('AT1\rAT2\r');
+    });
+
+    it('多行正文中已有 \\r\\n 或 \\r，也应统一归一化为所选结束符', () => {
+      expect(appendLineEnding('AT1\r\nAT2\rAT3', 'lf')).toBe('AT1\nAT2\nAT3\n');
+    });
+
+    it('none 时多行正文原样保留，不做任何替换', () => {
+      expect(appendLineEnding('AT1\nAT2\r\nAT3', 'none')).toBe('AT1\nAT2\r\nAT3');
+    });
   });
 });

@@ -14,6 +14,7 @@ import { useAtAutocomplete } from "@/hooks/useAtAutocomplete";
 import { cn } from "@/lib/utils";
 import { formatMessagesToText, generateLogFilename, saveLogToPath, getDefaultLogsDir } from "@/lib/logExport";
 import { formatAllMessages, buildSelectionCopyText, type CopyFormatOptions } from "@/lib/terminalCopy";
+import { appendLineEnding } from "@/lib/testCaseUtils";
 import { TerminalContextMenu, type TerminalMenuItem } from "./TerminalContextMenu";
 import { AtAutocompletePanel } from "./AtAutocompletePanel";
 import { SaveCommandDialog } from "./SaveCommandDialog";
@@ -28,13 +29,6 @@ type DisplayFormat = "text" | "hex";
 type LineFeed = "none" | "lf" | "cr" | "crlf";
 type TerminalMode = "merged" | "split"; // 合并显示 / 左右分栏
 type SendTarget = "P1" | "P2" | "ALL"; // 发送目标
-
-const LINE_FEED_MAP: Record<LineFeed, string> = {
-  none: "",
-  lf: "\n",
-  cr: "\r",
-  crlf: "\r\n",
-};
 
 // localStorage 键
 const STORAGE_KEY_DUAL_TERMINAL = "serial_dual_terminal_enabled";
@@ -1078,8 +1072,8 @@ const DataTerminal = () => {
       bytes = new Uint8Array(byteArray);
       displayText = undefined; // 让 renderContent 按终端显示格式自动渲染（文本/hex）
     } else {
-      // 文本模式：文本 + 换行符
-      const payload = input + LINE_FEED_MAP[lineFeed];
+      // 文本模式：正文中的换行也统一替换成所选结束符，末尾追加同一种结束符
+      const payload = appendLineEnding(input, lineFeed);
       bytes = new TextEncoder().encode(payload);
       displayText = payload;
     }

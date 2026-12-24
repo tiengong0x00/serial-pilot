@@ -506,7 +506,7 @@ export function textToBytes(text: string, format: 'utf8' | 'hex'): Uint8Array {
     const hex = text.replace(/\s/g, '');
     const bytes = new Uint8Array(Math.floor(hex.length / 2));
     for (let i = 0; i < hex.length; i += 2) {
-      bytes[i / 2] = parseInt(hex.substr(i, 2), 16);
+      bytes[i / 2] = parseInt(hex.substring(i, i + 2), 16);
     }
     return bytes;
   }
@@ -514,18 +514,16 @@ export function textToBytes(text: string, format: 'utf8' | 'hex'): Uint8Array {
   return encoder.encode(text);
 }
 
-/** 添加行结束符 */
+/**
+ * 添加行结束符：末尾追加所选结束符，并把正文中已有的换行（\n、\r\n、\r）
+ * 统一替换成同一种结束符，保证多行命令每一行都用用户选择的结束符发送。
+ * lineEnding 为 'none' 时不做任何改动，原样发送（含中间的 \n）。
+ */
 export function appendLineEnding(text: string, lineEnding: 'none' | 'lf' | 'cr' | 'crlf'): string {
-  switch (lineEnding) {
-    case 'lf':
-      return text + '\n';
-    case 'cr':
-      return text + '\r';
-    case 'crlf':
-      return text + '\r\n';
-    default:
-      return text;
-  }
+  if (lineEnding === 'none') return text;
+  const sep = lineEnding === 'lf' ? '\n' : lineEnding === 'cr' ? '\r' : '\r\n';
+  const normalized = text.replace(/\r\n|\r|\n/g, '\n');
+  return normalized.split('\n').join(sep) + sep;
 }
 
 // ============ 变量提取与替换 ============
